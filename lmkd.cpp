@@ -14,6 +14,10 @@
  * limitations under the License.
  */
 
+// Modified by EWA ERP, 2026-11: support for kernels 5.9+ (EWA OS uses 6.1): /proc/zoneinfo has no
+// per-node workingset_refault any more (zoneinfo_parse failed, so lmkd never killed), and /proc/vmstat
+// reports workingset_refault_file instead of workingset_refault
+
 #define LOG_TAG "lowmemorykiller"
 
 #include <dirent.h>
@@ -330,25 +334,26 @@ struct zoneinfo_zone {
     int64_t max_protection;
 };
 
-/* zoneinfo per-node fields */
+/*
+ * zoneinfo per-node fields. Kernels 5.9+ split the per-node workingset_refault into
+ * workingset_refault_anon and workingset_refault_file; zoneinfo_parse_node() needs all fields of
+ * this list, and workingset_refault was not used, so it is not parsed any more (as in later AOSP lmkd).
+ */
 enum zoneinfo_node_field {
     ZI_NODE_NR_INACTIVE_FILE = 0,
     ZI_NODE_NR_ACTIVE_FILE,
-    ZI_NODE_WORKINGSET_REFAULT,
     ZI_NODE_FIELD_COUNT
 };
 
 static const char* const zoneinfo_node_field_names[ZI_NODE_FIELD_COUNT] = {
     "nr_inactive_file",
     "nr_active_file",
-    "workingset_refault",
 };
 
 union zoneinfo_node_fields {
     struct {
         int64_t nr_inactive_file;
         int64_t nr_active_file;
-        int64_t workingset_refault;
     } field;
     int64_t arr[ZI_NODE_FIELD_COUNT];
 };
@@ -369,7 +374,6 @@ struct zoneinfo {
     int64_t totalreserve_pages;
     int64_t total_inactive_file;
     int64_t total_active_file;
-    int64_t total_workingset_refault;
 };
 
 /* Fields to parse in /proc/meminfo */
@@ -454,6 +458,7 @@ enum vmstat_field {
     VS_PGSCAN_KSWAPD,
     VS_PGSCAN_DIRECT,
     VS_PGSCAN_DIRECT_THROTTLE,
+    VS_WORKINGSET_REFAULT_FILE,
     VS_FIELD_COUNT
 };
 
@@ -465,6 +470,7 @@ static const char* const vmstat_field_names[MI_FIELD_COUNT] = {
     "pgscan_kswapd",
     "pgscan_direct",
     "pgscan_direct_throttle",
+    "workingset_refault_file",
 };
 
 union vmstat {
@@ -476,6 +482,7 @@ union vmstat {
         int64_t pgscan_kswapd;
         int64_t pgscan_direct;
         int64_t pgscan_direct_throttle;
+        int64_t workingset_refault_file;
     } field;
     int64_t arr[VS_FIELD_COUNT];
 };
@@ -1719,7 +1726,6 @@ static int zoneinfo_parse(struct zoneinfo *zi) {
         }
         zi->total_inactive_file += node->fields.field.nr_inactive_file;
         zi->total_active_file += node->fields.field.nr_active_file;
-        zi->total_workingset_refault += node->fields.field.workingset_refault;
     }
     return 0;
 }
@@ -1827,6 +1833,10 @@ static int vmstat_parse(union vmstat *vs) {
             ALOGE("%s parse error", file_data.filename);
             return -1;
         }
+    }
+    /* kernels 5.9+ report workingset_refault_file (and _anon) instead of workingset_refault */
+    if (!vs->field.workingset_refault) {
+        vs->field.workingset_refault = vs->field.workingset_refault_file;
     }
 
     return 0;
